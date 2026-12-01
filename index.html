@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Scacchi tra amici</title>
+  <link rel="stylesheet" href="css/style.css">
+  <script src="vendor/peerjs.min.js"></script>
+  <script type="module" src="js/main.js"></script>
+</head>
+<body>
+  <header class="top">
+    <a href="#" class="brand"><span class="logo">♞</span> Scacchi tra amici</a>
+  </header>
+
+  <main>
+    <!-- HOME -->
+    <section id="screen-home" class="screen home" hidden>
+      <div class="card">
+        <label class="field">Il tuo nome
+          <input id="name" maxlength="20" placeholder="Come ti vedono gli amici" autocomplete="nickname">
+        </label>
+      </div>
+
+      <div class="card">
+        <h2>Gioca online con un amico</h2>
+        <div class="row">
+          <label class="field">Colore
+            <select id="opt-color">
+              <option value="random">Casuale</option>
+              <option value="w">Bianco</option>
+              <option value="b">Nero</option>
+            </select>
+          </label>
+          <label class="field">Tempo
+            <select id="opt-time">
+              <option value="">Senza orologio</option>
+              <option value="3+2">3 min + 2 s</option>
+              <option value="5+0">5 min</option>
+              <option value="10+0">10 min</option>
+              <option value="10+5">10 min + 5 s</option>
+              <option value="15+10">15 min + 10 s</option>
+              <option value="30+0">30 min</option>
+            </select>
+          </label>
+        </div>
+        <button id="btn-host" class="primary">Crea partita e invita</button>
+      </div>
+
+      <div class="card">
+        <h2>Stesso dispositivo</h2>
+        <p class="muted">Due giocatori sullo stesso computer o telefono.</p>
+        <button id="btn-local">Inizia partita</button>
+      </div>
+
+      <div class="card">
+        <h2>Analizza una partita</h2>
+        <textarea id="pgn-input" rows="4" placeholder="Incolla qui il PGN di una partita…"></textarea>
+        <button id="btn-pgn">Analizza</button>
+        <p id="pgn-error" class="error" hidden></p>
+      </div>
+
+      <div class="card">
+        <h2>Partite recenti</h2>
+        <ul id="history" class="history"></ul>
+      </div>
+    </section>
+
+    <!-- PARTITA -->
+    <section id="screen-game" class="screen" hidden>
+      <div class="layout">
+        <div class="board-col">
+          <div class="player" id="p-top"><span class="dot"></span><span class="pname"></span><span class="clock"></span></div>
+          <div id="game-board"></div>
+          <div class="player" id="p-bottom"><span class="dot"></span><span class="pname"></span><span class="clock"></span></div>
+        </div>
+        <aside class="side">
+          <div id="invite" class="card invite" hidden>
+            <strong>Invita un amico</strong>
+            <p class="muted">Mandagli questo link: la partita inizia quando lo apre.</p>
+            <div class="copyrow"><input id="invite-link" readonly><button id="btn-copy">Copia</button></div>
+          </div>
+          <div id="status" class="status"></div>
+          <div id="prompt" class="prompt" hidden></div>
+          <ol id="moves" class="moves"></ol>
+          <div class="actions" id="actions-play">
+            <button id="btn-draw">Offri patta</button>
+            <button id="btn-resign" class="danger">Abbandona</button>
+            <button id="btn-flip" title="Gira la scacchiera">⇅ Gira</button>
+          </div>
+          <div class="actions" id="actions-end" hidden>
+            <button id="btn-analyse" class="primary">Analizza partita</button>
+            <button id="btn-rematch">Rivincita</button>
+            <button id="btn-pgn-copy">Copia PGN</button>
+            <a class="button" href="#">Home</a>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ANALISI -->
+    <section id="screen-analysis" class="screen" hidden>
+      <div class="layout">
+        <div class="board-col">
+          <div class="player" id="an-top"><span class="dot"></span><span class="pname"></span></div>
+          <div class="board-wrap">
+            <div id="evalbar" class="evalbar"><div class="fill"></div><span class="evaltext"></span></div>
+            <div id="an-board"></div>
+          </div>
+          <div class="player" id="an-bottom"><span class="dot"></span><span class="pname"></span></div>
+          <div class="nav">
+            <button data-nav="first" title="Inizio">⏮</button>
+            <button data-nav="prev" title="Indietro (←)">◀</button>
+            <button data-nav="next" title="Avanti (→)">▶</button>
+            <button data-nav="last" title="Fine">⏭</button>
+            <button id="an-flip" title="Gira la scacchiera">⇅</button>
+          </div>
+        </div>
+        <aside class="side">
+          <div id="an-progress" class="progress">
+            <span id="an-progress-text">Preparazione del motore…</span>
+            <div class="bar"><div></div></div>
+          </div>
+          <div id="an-summary" class="summary"></div>
+          <svg id="an-graph" class="graph" preserveAspectRatio="none"></svg>
+          <div id="an-comment" class="comment"></div>
+          <ol id="an-moves" class="moves"></ol>
+          <div class="actions">
+            <label class="field inline">Profondità
+              <select id="an-depth">
+                <option value="10">Veloce</option>
+                <option value="14" selected>Normale</option>
+                <option value="18">Approfondita</option>
+              </select>
+            </label>
+            <button id="an-rerun">Rianalizza</button>
+            <a class="button" href="#">Home</a>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
