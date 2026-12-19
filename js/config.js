@@ -9,7 +9,7 @@
  * Formato: https://NOMEAPP.metered.live/api/v1/turn/credentials?apiKey=CHIAVE
  * Lasciare vuoto per non usare il ponte.
  */
-export const TURN_CREDENTIALS_URL = '';
+export const TURN_CREDENTIALS_URL = 'https://scacchi-amici.metered.live/api/v1/turn/credentials?apiKey=45e08e36f06a2d9c955e04e26ffadd28c366';
 
 /** Server STUN pubblici e gratuiti: aiutano a trovare il percorso diretto. */
 export const STUN_SERVERS = [
