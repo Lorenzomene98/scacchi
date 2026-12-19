@@ -202,6 +202,7 @@ export class Game {
         disconnected: 'Connessione persa. Riconnessione in corso…',
         'server-problem': 'Problema di rete con il server di collegamento. Riprovo…',
         full: 'Questa partita ha già due giocatori.',
+        blocked: 'La rete di uno dei due blocca il collegamento diretto. Riprovo… Se non si sblocca, provate un altro Wi-Fi o i dati mobili.',
         error: 'Il collegamento non funziona in questo browser.',
       }[this.netStatus];
       if (!this.connected && net) sub = net;
@@ -406,7 +407,8 @@ export class Game {
     if (err) console.warn(err);
     const wasConnected = this.connected;
     this.connected = status === 'connected';
-    if (status !== 'connected') this.netStatus = status;
+    // dopo un blocco, i nuovi tentativi non devono nascondere il messaggio di spiegazione
+    if (status !== 'connected' && !(status === 'connecting' && this.netStatus === 'blocked')) this.netStatus = status;
     if (this.connected && !wasConnected && this.role === 'guest') {
       this.link.send({ type: 'hello', name: playerName(), token: clientToken() });
     }

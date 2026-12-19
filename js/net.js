@@ -1,11 +1,39 @@
 // Collegamento diretto tra i due browser con PeerJS (WebRTC).
 // Il server pubblico gratuito di PeerJS serve solo a far "trovare" i due giocatori;
 // le mosse poi viaggiano direttamente da un browser all'altro.
+// Se la rete blocca il percorso diretto, si passa da un server "ponte" (TURN): vedi config.js.
 /* global Peer */
+import { TURN_CREDENTIALS_URL, STUN_SERVERS } from './config.js';
 
 const PREFIX = 'scacchi-amici-';
 const PING_EVERY = 4000;
 const TIMEOUT = 14000;
+
+let icePromise = null;
+/** Elenco dei server STUN/TURN da usare (le credenziali TURN si scaricano una volta per pagina). */
+function getIceServers() {
+  if (!icePromise) {
+    icePromise = (async () => {
+      if (!TURN_CREDENTIALS_URL) return [...STUN_SERVERS];
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 6000);
+        const res = await fetch(TURN_CREDENTIALS_URL, { signal: ctrl.signal });
+        clearTimeout(t);
+        const turn = await res.json();
+        if (!Array.isArray(turn)) throw new Error('risposta TURN inattesa');
+        return [...STUN_SERVERS, ...turn];
+      } catch (err) {
+        console.warn('Credenziali TURN non disponibili:', err);
+        return [...STUN_SERVERS];
+      }
+    })();
+  }
+  return icePromise;
+}
+
+/** Diagnostica: true se è configurato un server ponte. */
+export const hasTurn = () => !!TURN_CREDENTIALS_URL;
 
 export class Link {
   /**
@@ -23,21 +51,26 @@ export class Link {
       onStatus('error', new Error('Libreria PeerJS non caricata'));
       return;
     }
-    role === 'host' ? this.#host() : this.#join();
+    this.failedAttempts = 0;
+    getIceServers().then((iceServers) => {
+      if (this.dead) return;
+      this.peerOptions = { config: { iceServers } };
+      role === 'host' ? this.#host() : this.#join();
+    });
     this.pinger = setInterval(() => this.#heartbeat(), PING_EVERY);
   }
 
   get connected() { return !!(this.conn && this.conn.open); }
 
   #host() {
-    const peer = (this.peer = new Peer(this.peerId));
+    const peer = (this.peer = new Peer(this.peerId, this.peerOptions));
     peer.on('open', () => this.onStatus(this.connected ? 'connected' : 'waiting'));
     peer.on('connection', (c) => this.#wire(c));
     this.#common(peer);
   }
 
   #join() {
-    const peer = (this.peer = new Peer());
+    const peer = (this.peer = new Peer(this.peerOptions));
     peer.on('open', () => this.#connect());
     this.#common(peer);
   }
@@ -71,9 +104,20 @@ export class Link {
     if (this.dead || this.connected || !this.peer || this.peer.destroyed) return;
     const c = this.peer.connect(this.peerId, { reliable: true });
     this.#wire(c);
-    // se la connessione non si apre entro un po', riprova
+    this.onStatus('connecting');
+    // se la connessione non si apre entro un po', la rete blocca il percorso: segnala e riprova
     clearTimeout(this.openTimer);
-    this.openTimer = setTimeout(() => { if (!c.open && !this.dead) { c.close(); this.#retry(); } }, 10000);
+    this.openTimer = setTimeout(() => {
+      if (c.open || this.dead) return;
+      try { c.close(); } catch { /* ignora */ }
+      this.#blocked();
+      this.#retry();
+    }, 15000);
+  }
+
+  #blocked() {
+    this.failedAttempts++;
+    if (!this.connected) this.onStatus('blocked');
   }
 
   #retry() {
@@ -99,6 +143,13 @@ export class Link {
     });
     c.on('close', () => this.#lost(c));
     c.on('error', () => this.#lost(c));
+    c.on('iceStateChanged', (state) => {
+      if (state === 'failed' && c !== this.conn) {
+        if (this.role === 'guest') clearTimeout(this.openTimer);
+        this.#blocked();
+        this.#retry();
+      }
+    });
   }
 
   #setPrimary(c) {
