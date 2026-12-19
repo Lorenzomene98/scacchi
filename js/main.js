@@ -1,9 +1,12 @@
+import { Chess } from '../vendor/chess.js';
 import { Game, createHostedGame, loadHostedState, createLocalGame, loadLocalState } from './game.js';
 import { AnalysisView, parseGame } from './analysis.js';
+import { Board } from './board.js';
 import { store, listGames, getGame, saveGame, playerName } from './storage.js';
 import { $, h, randomId } from './util.js';
 
 let current = null; // partita o analisi attiva
+let heroBoard = null;
 
 function showScreen(name) {
   for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== 'screen-' + name;
@@ -22,8 +25,10 @@ function route() {
     current = new Game({ role: 'host', peerId: val, state });
   } else if (key === 'join' && val) {
     if (!playerName()) {
-      const n = prompt('Come ti chiami? (lo vedrà il tuo avversario)');
-      if (n) store.set('name', n.trim().slice(0, 20));
+      // alcuni browser dentro le app di messaggi bloccano prompt(): in quel caso si gioca come "Ospite"
+      let n = null;
+      try { n = prompt('Come ti chiami? (lo vedrà il tuo avversario)'); } catch { /* non supportato */ }
+      if (n && n.trim()) store.set('name', n.trim().slice(0, 20));
     }
     showScreen('game');
     current = new Game({ role: 'guest', peerId: val });
@@ -45,20 +50,27 @@ function route() {
 function showHome() {
   showScreen('home');
   $('#name').value = playerName();
+  if (!heroBoard) {
+    // posizione decorativa: Partita italiana
+    const c = new Chess();
+    for (const m of ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5']) c.move(m);
+    heroBoard = new Board($('#hero-board'));
+    heroBoard.set({ chess: c, orientation: 'w', interactive: null, lastMove: { from: 'f8', to: 'c5' } });
+  }
   const list = $('#history');
   const games = listGames();
   if (!games.length) {
-    list.replaceChildren(h('li', { class: 'muted' }, 'Nessuna partita finita, per ora.'));
+    list.replaceChildren(h('li', { class: 'empty' }, 'Nessuna partita finita, per ora. Le tue partite compariranno qui.'));
     return;
   }
   list.replaceChildren(...games.map((g) => {
     const d = new Date(g.date).toLocaleDateString('it-IT', { day: 'numeric', month: 'short', year: 'numeric' });
     return h('li', {},
       h('div', {},
-        h('div', {}, `${g.white} – ${g.black}  `, h('strong', {}, g.result)),
+        h('div', { class: 'players' }, `${g.white} – ${g.black}`, h('span', { class: 'res' }, g.result.replace('1/2-1/2', '½-½'))),
         h('div', { class: 'meta' }, `${d}${g.reason ? ' · ' + g.reason : ''}`),
       ),
-      h('a', { class: 'button', href: '#analysis=' + g.id }, 'Analizza'),
+      h('a', { class: 'button', href: '#analysis=' + g.id }, '🔍 Analizza'),
     );
   }));
 }
@@ -66,8 +78,16 @@ function showHome() {
 // ---------------- pulsanti della home ----------------
 $('#name').addEventListener('input', (e) => store.set('name', e.target.value.trim().slice(0, 20)));
 
+let chosenColor = 'random';
+for (const b of document.querySelectorAll('#opt-color button')) {
+  b.addEventListener('click', () => {
+    chosenColor = b.dataset.v;
+    document.querySelectorAll('#opt-color button').forEach((x) => x.classList.toggle('on', x === b));
+  });
+}
+
 $('#btn-host').addEventListener('click', () => {
-  const id = createHostedGame({ color: $('#opt-color').value, time: $('#opt-time').value });
+  const id = createHostedGame({ color: chosenColor, time: $('#opt-time').value });
   location.hash = 'host=' + id;
 });
 

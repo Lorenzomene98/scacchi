@@ -8,10 +8,11 @@ Web app leggera per giocare a scacchi con gli amici e analizzare le partite. Gra
 - **Partita sullo stesso dispositivo**.
 - **Durante la partita**: offerta di patta, abbandono, rivincita (con i colori invertiti) e riconnessione automatica se cade la linea.
 - **Analisi post-partita con Stockfish** (gira nel browser):
-  - valutazione di ogni mossa (migliore, imprecisione ?!, errore ?, errore grave ??);
+  - valutazione di ogni mossa (migliore, ottima, buona, imprecisione ?!, errore ?, errore grave ??), spiegata a parole: cosa si perde e cosa conveniva giocare;
   - mossa migliore e linea consigliata, con frecce sulla scacchiera;
   - grafico del vantaggio e barra di valutazione;
-  - precisione % e perdita media per ciascun giocatore.
+  - precisione % di ciascun giocatore, tabella delle mosse e «momenti chiave» con gli errori più importanti;
+  - scheda «Come leggere» che spiega simboli, valutazione e grafico.
 - **Partite recenti** salvate nel browser, più l'import di un PGN qualsiasi da analizzare.
 
 ## Provarla sul computer
@@ -42,3 +43,9 @@ Poi apri http://localhost:8123
 | Analisi | `js/analysis.js` |
 
 Le mosse viaggiano direttamente da un browser all'altro. Il server pubblico gratuito di PeerJS serve solo a far "trovare" i due giocatori. Chi crea la partita ne tiene lo stato: se ricarica la pagina, la partita riprende.
+
+## Crediti
+
+- Pezzi degli scacchi: set "cburnett" di Colin M.L. Burnett (GPLv2+), presi da [lichess](https://github.com/lichess-org/lila).
+- Motore: [Stockfish](https://stockfishchess.org/) (GPLv3), versione JavaScript/WebAssembly di nmrugg.
+- Regole: [chess.js](https://github.com/jhlywa/chess.js). Collegamento: [PeerJS](https://peerjs.com/).

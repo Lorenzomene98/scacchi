@@ -1,5 +1,5 @@
 // Scacchiera interattiva: clic o trascinamento, evidenziazioni, frecce, promozione.
-const GLYPH = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟︎' };
+export const pieceUrl = (color, type) => `vendor/pieces/${color}${type.toUpperCase()}.svg`;
 const FILES = 'abcdefgh';
 const SVGNS = 'http://www.w3.org/2000/svg';
 const ARROW_COLORS = { green: '#2e9e5b', red: '#d03a2e', blue: '#3a78c8' };
@@ -17,6 +17,7 @@ export class Board {
     this.interactive = null; // 'w' | 'b' | 'both' | null
     this.lastMove = null;
     this.arrows = [];
+    this.badge = null; // { square, text, cls }
     this.selected = null;
     this.drag = null;
 
@@ -43,7 +44,7 @@ export class Board {
   destroy() { this.ac.abort(); }
 
   set(opts) {
-    for (const k of ['chess', 'orientation', 'interactive', 'lastMove', 'arrows']) {
+    for (const k of ['chess', 'orientation', 'interactive', 'lastMove', 'arrows', 'badge']) {
       if (opts[k] !== undefined) this[k] = opts[k];
     }
     this.selected = null;
@@ -103,7 +104,7 @@ export class Board {
     this.promo.replaceChildren();
     for (const p of ['q', 'r', 'b', 'n']) {
       const b = document.createElement('button');
-      b.innerHTML = `<span class="piece ${color}">${GLYPH[p]}</span>`;
+      b.innerHTML = `<div class="p-img" style="background-image:url(${pieceUrl(color, p)})"></div>`;
       b.addEventListener('click', (e) => {
         e.stopPropagation();
         this.promo.hidden = true;
@@ -195,7 +196,10 @@ export class Board {
         if (x === 0) el.insertAdjacentHTML('beforeend', `<span class="coord rank">${sq[1]}</span>`);
         if (y === 7) el.insertAdjacentHTML('beforeend', `<span class="coord file">${sq[0]}</span>`);
         const p = c.get(sq);
-        if (p) el.insertAdjacentHTML('beforeend', `<span class="piece ${p.color}">${GLYPH[p.type]}</span>`);
+        if (p) el.insertAdjacentHTML('beforeend', `<div class="piece" style="background-image:url(${pieceUrl(p.color, p.type)})"></div>`);
+        if (this.badge && this.badge.square === sq) {
+          el.insertAdjacentHTML('beforeend', `<div class="badge kb ${this.badge.cls}">${this.badge.text}</div>`);
+        }
         frag.append(el);
       }
     }

@@ -1,18 +1,25 @@
-// Analisi post-partita: valuta ogni posizione con Stockfish e classifica le mosse.
+// Analisi post-partita: valuta ogni posizione con Stockfish, classifica le mosse
+// e spiega a parole cosa è successo.
 import { Chess } from '../vendor/chess.js';
 import { Board } from './board.js';
 import { Engine } from './engine.js';
 import { store } from './storage.js';
-import { $, h, fig } from './util.js';
+import { $, h, fig, colorName, capturedInfo, renderCaptured, initial, PIECE_VALUE } from './util.js';
 
 const MATE = 10000;
-const LABELS = {
-  best: { text: 'Mossa migliore', tag: '!', cls: 'c-best' },
-  good: { text: 'Buona mossa', tag: '', cls: '' },
-  inaccuracy: { text: 'Imprecisione', tag: '?!', cls: 'c-inaccuracy' },
-  mistake: { text: 'Errore', tag: '?', cls: 'c-mistake' },
-  blunder: { text: 'Errore grave', tag: '??', cls: 'c-blunder' },
+
+export const KINDS = {
+  best: { label: 'Migliore', sym: '★', desc: 'La mossa più forte secondo il motore.' },
+  excellent: { label: 'Ottima', sym: '!', desc: 'Forte quasi quanto la migliore.' },
+  good: { label: 'Buona', sym: '✓', desc: "Una mossa sensata, ma c'era qualcosa di meglio." },
+  inaccuracy: { label: 'Imprecisione', sym: '?!', desc: 'Peggiora un po\' la posizione: niente di drammatico.' },
+  mistake: { label: 'Errore', sym: '?', desc: 'Peggiora parecchio la posizione.' },
+  blunder: { label: 'Errore grave', sym: '??', desc: "Regala un grosso vantaggio all'avversario, spesso la partita." },
 };
+const KIND_ORDER = ['best', 'excellent', 'good', 'inaccuracy', 'mistake', 'blunder'];
+const BAD = new Set(['inaccuracy', 'mistake', 'blunder']);
+
+const PIECE_NAME = { p: 'il pedone', n: 'il cavallo', b: "l'alfiere", r: 'la torre', q: 'la donna', k: 'il re' };
 
 /** Probabilità di vittoria (0-100) per il Bianco, data la valutazione in centesimi. */
 export const winPct = (cp) => 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * cp)) - 1);
@@ -24,31 +31,88 @@ export function evalText(ev) {
   if (!ev) return '';
   if (ev.mate != null) {
     if (ev.mate === 0) return ev.mateSign > 0 ? '1-0' : '0-1';
-    return (ev.mate > 0 ? '+' : '-') + 'M' + Math.abs(ev.mate);
+    return (ev.mate > 0 ? '+' : '−') + 'M' + Math.abs(ev.mate);
   }
   const p = ev.cp / 100;
-  return (p > 0 ? '+' : '') + p.toFixed(1);
+  if (Math.abs(p) < 0.05) return '0.0';
+  return (p > 0 ? '+' : '−') + Math.abs(p).toFixed(1);
 }
+
+/** Valutazione spiegata a parole. */
+function evalWords(ev) {
+  if (ev.mate != null) {
+    if (ev.mate === 0) return `scacco matto, vince il ${ev.mateSign > 0 ? 'Bianco' : 'Nero'}`;
+    return `il ${ev.mate > 0 ? 'Bianco' : 'Nero'} ha un matto in ${Math.abs(ev.mate)}`;
+  }
+  const a = Math.abs(ev.cp);
+  const who = ev.cp > 0 ? 'Bianco' : 'Nero';
+  if (a < 35) return 'posizione pari';
+  if (a < 90) return `leggero vantaggio del ${who}`;
+  if (a < 200) return `vantaggio del ${who}`;
+  if (a < 500) return `grande vantaggio del ${who}`;
+  return `il ${who} sta vincendo`;
+}
+
+const evalSide = (ev) => {
+  const v = value(ev);
+  return Math.abs(v) < 35 ? 'eq' : v > 0 ? 'w' : 'b';
+};
 
 function uciToMove(uci) {
   return { from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] };
 }
 
-function pvToSan(fen, pv, max = 8) {
+function pvToMoves(fen, pv, max = 8) {
   const c = new Chess(fen);
   const out = [];
-  for (const u of pv.slice(0, max)) {
+  for (const u of (pv || []).slice(0, max)) {
     try { out.push(c.move(uciToMove(u))); } catch { break; }
   }
   return out;
 }
 
+function material(fen) {
+  let m = 0;
+  for (const row of new Chess(fen).board()) for (const p of row) if (p) m += (p.color === 'w' ? 1 : -1) * PIECE_VALUE[p.type];
+  return m;
+}
+
+/**
+ * Variazione di materiale (punto di vista del Bianco) lungo una linea, fermandosi
+ * quando gli scambi sono finiti. Ritorna anche quante mosse della linea sono servite.
+ */
+function materialSwing(fen, moves) {
+  const start = material(fen);
+  let n = 0;
+  // guarda almeno 3 mezze mosse (per minacce doppie) e continua finché ci sono catture in corso
+  for (let i = 0; i < Math.min(moves.length, 7); i++) {
+    n = i + 1;
+    const next = moves[i + 1];
+    if (!next) break;
+    if (i >= 2 && !next.captured) break;
+  }
+  if (!n) return { swing: 0, plies: 0 };
+  const end = material(moves[n - 1].after);
+  return { swing: end - start, plies: n };
+}
+
+function describeMaterial(v) {
+  if (v >= 8) return 'la donna';
+  if (v >= 5) return 'una torre';
+  if (v >= 3) return 'un pezzo';
+  if (v === 2) return 'due pedoni';
+  return 'un pedone';
+}
+
 function formatLine(moves) {
   return moves.map((m, i) => {
-    const num = m.color === 'w' ? `${m.before.split(' ')[5]}. ` : i === 0 ? `${m.before.split(' ')[5]}… ` : '';
+    const no = m.before.split(' ')[5];
+    const num = m.color === 'w' ? `${no}. ` : i === 0 ? `${no}… ` : '';
     return num + fig(m.san);
   }).join(' ');
 }
+
+const moveLabel = (m) => `${m.before.split(' ')[5]}${m.color === 'w' ? '.' : '…'} ${fig(m.san)}`;
 
 /** Costruisce la partita (posizioni e mosse) da un PGN. */
 export function parseGame(pgn) {
@@ -64,7 +128,8 @@ export function parseGame(pgn) {
 /** Calcola classificazione e precisione dalle valutazioni disponibili. */
 export function classify(moves, evals) {
   const out = [];
-  const stats = { w: { acc: [], cpl: [], inaccuracy: 0, mistake: 0, blunder: 0 }, b: { acc: [], cpl: [], inaccuracy: 0, mistake: 0, blunder: 0 } };
+  const blank = () => ({ acc: [], cpl: [], ...Object.fromEntries(KIND_ORDER.map((k) => [k, 0])) });
+  const stats = { w: blank(), b: blank() };
   for (let i = 0; i < moves.length; i++) {
     const before = evals[i];
     const after = evals[i + 1];
@@ -73,22 +138,28 @@ export function classify(moves, evals) {
     const sign = m.color === 'w' ? 1 : -1;
     const vb = value(before);
     const va = value(after);
-    const drop = Math.max(0, sign * (winPct(vb) - winPct(va)));
+    const wpBefore = winPct(vb);
+    const wpAfter = winPct(va);
+    const drop = Math.max(0, sign * (wpBefore - wpAfter));
     const played = m.from + m.to + (m.promotion || '');
     let kind;
     if (before.best && played === before.best) kind = 'best';
     else if (drop >= 30) kind = 'blunder';
     else if (drop >= 20) kind = 'mistake';
     else if (drop >= 10) kind = 'inaccuracy';
-    else kind = 'good';
+    else if (drop >= 3) kind = 'good';
+    else kind = 'excellent';
     const acc = Math.min(100, Math.max(0, 103.1668 * Math.exp(-0.04354 * drop) - 3.1669));
     const clamp = (v) => Math.max(-1000, Math.min(1000, v));
     const cpl = Math.max(0, sign * (clamp(vb) - clamp(va)));
     const st = stats[m.color];
     st.acc.push(acc);
     st.cpl.push(cpl);
-    if (st[kind] !== undefined) st[kind]++;
-    out.push({ kind, drop, acc });
+    st[kind]++;
+    out.push({
+      kind, drop, acc,
+      wpMover: [sign > 0 ? wpBefore : 100 - wpBefore, sign > 0 ? wpAfter : 100 - wpAfter],
+    });
   }
   const avg = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
   for (const c of ['w', 'b']) {
@@ -98,18 +169,31 @@ export function classify(moves, evals) {
   return { perMove: out, stats };
 }
 
+function verdict(acc) {
+  if (acc >= 90) return 'Partita eccellente';
+  if (acc >= 80) return 'Molto buona';
+  if (acc >= 70) return 'Buona';
+  if (acc >= 60) return 'Discreta';
+  return 'Con diversi errori';
+}
+
 export class AnalysisView {
   constructor(record) {
     this.record = record;
     this.game = parseGame(record.pgn);
-    this.ply = this.game.moves.length;
+    this.ply = 0;
     this.orientation = 'w';
-    this.showAlt = false;
+    this.view = 'played'; // 'played' | 'best'
+    this.tab = 'report';
     this.evals = [];
     this.result = { perMove: [], stats: null };
+    this.names = { w: this.game.headers.White || 'Bianco', b: this.game.headers.Black || 'Nero' };
+    for (const c of ['w', 'b']) if (this.names[c] === '?') this.names[c] = colorName(c);
     this.ac = new AbortController();
     this.board = new Board($('#an-board'));
     this.#bindUi();
+    this.#renderLegend();
+    this.#setTab('report');
     this.render();
     this.run(Number($('#an-depth').value));
   }
@@ -128,25 +212,40 @@ export class AnalysisView {
       const to = { first: 0, prev: this.ply - 1, next: this.ply + 1, last: n }[b.dataset.nav];
       this.go(to);
     }, sig));
+    document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => this.#setTab(t.dataset.tab), sig));
     $('#an-flip').addEventListener('click', () => { this.orientation = this.orientation === 'w' ? 'b' : 'w'; this.render(); }, sig);
     $('#an-rerun').addEventListener('click', () => this.run(Number($('#an-depth').value), true), sig);
     window.addEventListener('keydown', (e) => {
       if (e.target.closest('input, textarea, select')) return;
-      if (e.key === 'ArrowLeft') { this.go(this.ply - 1); e.preventDefault(); }
-      if (e.key === 'ArrowRight') { this.go(this.ply + 1); e.preventDefault(); }
-      if (e.key === 'Home') this.go(0);
-      if (e.key === 'End') this.go(this.game.moves.length);
-    }, sig);
-    $('#an-graph').addEventListener('click', (e) => {
-      const r = e.currentTarget.getBoundingClientRect();
       const n = this.game.moves.length;
-      if (n) this.go(Math.round(((e.clientX - r.left) / r.width) * n));
+      const map = { ArrowLeft: this.ply - 1, ArrowRight: this.ply + 1, Home: 0, End: n };
+      if (e.key in map) { e.preventDefault(); this.go(map[e.key]); }
     }, sig);
+    const graph = $('#an-graph');
+    const plyAt = (e) => {
+      const r = graph.getBoundingClientRect();
+      return Math.max(0, Math.min(this.game.moves.length, Math.round(((e.clientX - r.left) / r.width) * this.game.moves.length)));
+    };
+    graph.addEventListener('click', (e) => { if (this.game.moves.length) this.go(plyAt(e)); }, sig);
+    graph.addEventListener('mousemove', (e) => this.#graphTip(plyAt(e), e), sig);
+    graph.addEventListener('mouseleave', () => { $('#graph-tip').hidden = true; }, sig);
   }
 
-  go(ply) {
+  #setTab(tab) {
+    this.tab = tab;
+    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t.dataset.tab === tab));
+    document.querySelectorAll('.tab-body').forEach((b) => { b.hidden = b.dataset.body !== tab; });
+    if (tab === 'move') this.#renderMoves();
+  }
+
+  go(ply, { tab } = {}) {
     this.ply = Math.max(0, Math.min(this.game.moves.length, ply));
-    this.showAlt = false;
+    this.view = 'played';
+    if (tab) {
+      this.#setTab(tab);
+      if (window.innerWidth <= 900) $('.analysis-board').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    else if (this.tab !== 'move') this.#setTab('move');
     this.render();
   }
 
@@ -180,7 +279,7 @@ export class AnalysisView {
       await this.engine.init();
       for (let i = 0; i < total; i++) {
         if (this.cancelled || myRun !== this.runId) return;
-        text.textContent = `Analisi in corso… posizione ${i + 1} di ${total}`;
+        text.textContent = `Stockfish sta analizzando la partita… ${Math.round((i / total) * 100)}%`;
         this.evals[i] = await this.#evaluate(this.game.fens[i], depth);
         bar.style.width = `${((i + 1) / total) * 100}%`;
         this.#recompute();
@@ -216,37 +315,131 @@ export class AnalysisView {
     this.render();
   }
 
+  // ---------------- spiegazioni ----------------
+  /** Spiega a parole la mossa i (0-based). */
+  explain(i) {
+    const { moves, fens } = this.game;
+    const m = moves[i];
+    const r = this.result.perMove[i];
+    const before = this.evals[i];
+    const after = this.evals[i + 1];
+    if (!r || !before || !after) return null;
+    const me = m.color;
+    const opp = me === 'w' ? 'b' : 'w';
+    const sgn = me === 'w' ? 1 : -1;
+    const meName = this.names[me];
+    const oppName = this.names[opp];
+    const bestLine = before.best ? pvToMoves(fens[i], before.pv?.length ? before.pv : [before.best]) : [];
+    const reply = pvToMoves(fens[i + 1], after.pv);
+    const best = bestLine[0];
+    const why = [];
+    let short = '';
+
+    const hadMate = before.mate != null && before.mate !== 0 && Math.sign(before.mate) === sgn;
+    const keepsMate = after.mate != null && Math.sign(after.mate || after.mateSign) === sgn;
+    const oppMates = after.mate != null && after.mate !== 0 && Math.sign(after.mate) === -sgn;
+
+    if (after.mate === 0) {
+      why.push('Scacco matto: partita finita! 🎉');
+      short = 'scacco matto';
+    }
+
+    if (BAD.has(r.kind)) {
+      if (hadMate && !keepsMate) {
+        why.push(`C'era uno scacco matto in ${Math.abs(before.mate)}: ${formatLine(bestLine.slice(0, Math.abs(before.mate) * 2 - 1))}.`);
+        short = `matto in ${Math.abs(before.mate)} mancato`;
+      }
+      if (oppMates) {
+        why.push(`Ora ${oppName} può dare scacco matto in ${Math.abs(after.mate)}, iniziando con ${fig(reply[0]?.san || '')}.`);
+        short = short || `concede matto in ${Math.abs(after.mate)}`;
+      } else if (reply.length) {
+        const { swing, plies } = materialSwing(fens[i + 1], reply);
+        const loss = -swing * sgn;
+        const r0 = reply[0];
+        if (loss >= 1) {
+          const what = describeMaterial(loss);
+          if (r0.captured && PIECE_VALUE[r0.captured] >= loss - 1) {
+            why.push(`Lascia ${PIECE_NAME[r0.captured]} in ${r0.to} senza difesa: ${oppName} lo cattura con ${fig(r0.san)}.`);
+          } else {
+            why.push(`Dopo ${formatLine(reply.slice(0, Math.max(plies, 1)))} ${meName} perde ${what}.`);
+          }
+          short = short || `perde ${what}`;
+        } else if (r.kind !== 'inaccuracy') {
+          why.push(`Concede a ${oppName} una risposta forte: ${fig(r0.san)}.`);
+        }
+      }
+    }
+
+    // la mossa migliore (se diversa)
+    if (best && r.kind !== 'best') {
+      const gain = materialSwing(fens[i], bestLine).swing * sgn;
+      let s;
+      if (best.san.includes('#')) s = `${fig(best.san)} dava subito scacco matto!`;
+      else if (best.captured && gain >= 1) s = `Con ${fig(best.san)} si catturava ${PIECE_NAME[best.captured]} in ${best.to}.`;
+      else if (gain >= 2) s = `Con ${fig(best.san)} si guadagnava ${describeMaterial(gain)}.`;
+      else if (r.kind === 'excellent') s = `Il motore preferiva di pochissimo ${fig(best.san)}.`;
+      else if (r.kind === 'good') s = `Il motore preferiva ${fig(best.san)}, ma la differenza è piccola.`;
+      else s = `Era meglio ${fig(best.san)}.`;
+      why.push(s);
+      if (!short && BAD.has(r.kind)) short = `meglio ${fig(best.san)}`;
+    }
+
+    // note positive
+    if (r.kind === 'best' || r.kind === 'excellent') {
+      if (m.captured && !after.mate) why.unshift(`Cattura ${PIECE_NAME[m.captured]} in ${m.to}.`);
+      if (r.kind === 'best' && after.mate !== 0) why.push('È esattamente la mossa che avrebbe giocato il motore.');
+      if (!hadMate && keepsMate && after.mate) why.push(`Ora ${meName} ha uno scacco matto forzato in ${Math.abs(after.mate)}!`);
+    }
+
+    if (BAD.has(r.kind) && why.length < 2) {
+      why.push(`La posizione passa da «${evalWords(before)}» a «${evalWords(after)}».`);
+    }
+
+    return { m, r, before, after, why, short: short || KINDS[r.kind].desc, bestLine, best };
+  }
+
   // ---------------- disegno ----------------
   render() {
-    const { moves, fens, headers } = this.game;
+    const { moves, fens } = this.game;
     const p = this.ply;
-    const showAlt = this.showAlt && p > 0;
-    const fenShown = showAlt ? fens[p - 1] : fens[p];
-    const chess = new Chess(fenShown);
-    let arrows = [];
+    const r = p > 0 ? this.result.perMove[p - 1] : null;
+    const showBest = this.view === 'best' && p > 0 && this.evals[p - 1]?.best;
+    const chess = new Chess(showBest ? fens[p - 1] : fens[p]);
+    const arrows = [];
     let lastMove = null;
-    if (showAlt) {
+    let badge = null;
+    if (showBest) {
       const m = moves[p - 1];
+      const best = this.evals[p - 1].best;
       arrows.push({ from: m.from, to: m.to, color: 'red' });
-      const best = this.evals[p - 1]?.best;
-      if (best) arrows.push({ from: best.slice(0, 2), to: best.slice(2, 4), color: 'green' });
+      arrows.push({ from: best.slice(0, 2), to: best.slice(2, 4), color: 'green' });
     } else if (p > 0) {
-      lastMove = { from: moves[p - 1].from, to: moves[p - 1].to };
+      const m = moves[p - 1];
+      lastMove = { from: m.from, to: m.to };
+      if (r) badge = { square: m.to, text: KINDS[r.kind].sym, cls: r.kind };
     }
-    this.board.set({ chess, orientation: this.orientation, interactive: null, lastMove, arrows });
+    this.board.set({ chess, orientation: this.orientation, interactive: null, lastMove, arrows, badge });
 
     // giocatori
-    const names = { w: headers.White || 'Bianco', b: headers.Black || 'Nero' };
+    const info = capturedInfo(chess);
+    const st = this.result.stats;
     for (const [id, c] of [['#an-bottom', this.orientation], ['#an-top', this.orientation === 'w' ? 'b' : 'w']]) {
-      $(id + ' .dot').className = 'dot ' + c;
-      $(id + ' .pname').textContent = names[c];
+      const av = $(id + ' .avatar');
+      av.className = 'avatar ' + c;
+      av.textContent = initial(this.names[c]);
+      $(id + ' .pname').textContent = this.names[c];
+      renderCaptured($(id + ' .captured'), c, info);
+      const chip = $(id + ' .acc-chip');
+      chip.replaceChildren();
+      if (st?.[c]?.accuracy != null) chip.append(`${Math.round(st[c].accuracy)}%`, h('small', {}, 'precisione'));
     }
 
-    this.#renderEvalBar(this.evals[showAlt ? p - 1 : p]);
-    this.#renderSummary(names);
+    this.#renderEvalBar(this.evals[showBest ? p - 1 : p]);
     this.#renderGraph();
-    this.#renderMoves();
-    this.#renderComment(names);
+    this.#renderCoach();
+    if (this.tab === 'move') this.#renderMoves();
+    this.#renderSummary();
+    this.#renderKeyMoments();
   }
 
   #renderEvalBar(ev) {
@@ -255,27 +448,66 @@ export class AnalysisView {
     bar.classList.toggle('flipped', this.orientation === 'b');
     bar.classList.toggle('black-better', !!ev && value(ev) < 0);
     bar.querySelector('.fill').style.height = pct + '%';
-    bar.querySelector('.evaltext').textContent = ev ? evalText(ev).replace('+', '') : '';
+    bar.querySelector('.evaltext').textContent = ev ? evalText(ev).replace('+', '').replace('−', '') : '';
   }
 
-  #renderSummary(names) {
-    const el = $('#an-summary');
-    const st = this.result.stats;
-    if (!st || st.w.accuracy == null) { el.replaceChildren(); return; }
-    const row = (c) => {
-      const s = st[c];
-      return h('div', { class: 'sum-row' },
-        h('div', { class: 'who' }, h('span', { class: 'dot ' + c, style: `width:12px;height:12px;border-radius:50%;border:1px solid var(--muted);background:${c === 'w' ? '#fff' : '#222'};display:inline-block` }), names[c]),
-        h('div', { class: 'acc' }, `${Math.round(s.accuracy)}%`, h('small', {}, 'precisione')),
-        h('div', { class: 'counts' },
-          h('span', { class: 'c-inaccuracy' }, h('b', {}, `?! ${s.inaccuracy}`), ' imprecisioni'),
-          h('span', { class: 'c-mistake' }, h('b', {}, `? ${s.mistake}`), ' errori'),
-          h('span', { class: 'c-blunder' }, h('b', {}, `?? ${s.blunder}`), ' gravi'),
-          h('span', {}, `perdita media ${Math.round(s.acpl)} cp`),
-        ),
+  #renderCoach() {
+    const el = $("#an-comment");
+    const p = this.ply;
+    el.className = 'coach';
+    if (p === 0) {
+      const st = this.result.stats;
+      el.replaceChildren(
+        h('div', { class: 'coach-head' }, h('div', { class: 'coach-title' }, 'Posizione iniziale', h('small', {}, 'Scorri la partita mossa per mossa'))),
+        h('p', {}, 'Premi ▶ (o il tasto →) per andare avanti. Per ogni mossa ti dico se era buona, cosa è successo e cosa conveniva giocare.'),
+        st?.w.accuracy != null
+          ? h('p', {}, 'Gli errori più importanti sono nella scheda ', h('b', {}, 'Resoconto'), ', sotto «Momenti chiave».')
+          : '',
       );
-    };
-    el.replaceChildren(row('w'), row('b'));
+      return;
+    }
+    const m = this.game.moves[p - 1];
+    const ex = this.explain(p - 1);
+    const who = this.names[m.color];
+    if (!ex) {
+      el.replaceChildren(
+        h('div', { class: 'coach-head' }, h('div', { class: 'coach-title' }, moveLabel(m), h('small', {}, who))),
+        h('p', {}, 'Sto ancora analizzando questa mossa…'),
+      );
+      return;
+    }
+    const k = KINDS[ex.r.kind];
+    el.classList.add('k-' + ex.r.kind);
+    const titleText = ex.r.kind === 'best' ? `${moveLabel(m)} è la mossa migliore`
+      : ex.r.kind === 'excellent' ? `${moveLabel(m)} è un'ottima mossa`
+      : ex.r.kind === 'good' ? `${moveLabel(m)} è una buona mossa`
+      : `${moveLabel(m)} è ${ex.r.kind === 'inaccuracy' ? "un'imprecisione" : ex.r.kind === 'mistake' ? 'un errore' : 'un errore grave'}`;
+
+    const children = [
+      h('div', { class: 'coach-head' },
+        h('span', { class: `kb lg ${ex.r.kind}` }, k.sym),
+        h('div', { class: 'coach-title' }, titleText, h('small', {}, `Mossa di ${who}`)),
+      ),
+    ];
+    if (ex.why.length) children.push(h('ul', { class: 'why' }, ex.why.map((w) => h('li', {}, w))));
+
+    const pill = (ev) => h('span', { class: 'evalpill ' + evalSide(ev) }, evalText(ev));
+    const [wb, wa] = ex.r.wpMover;
+    children.push(h('div', { class: 'evalrow' },
+      'Valutazione', pill(ex.before), '→', pill(ex.after),
+      h('span', {}, `· probabilità di vittoria di ${who}: ${Math.round(wb)}% → ${Math.round(wa)}%`),
+    ));
+    if (ex.bestLine.length > 1 && ex.r.kind !== 'best') {
+      children.push(h('div', { class: 'line' }, h('b', {}, 'Linea consigliata: '), formatLine(ex.bestLine.slice(0, 6))));
+    }
+    if (ex.best && ex.r.kind !== 'best') {
+      children.push(h('div', { class: 'view-toggle' },
+        h('button', { class: this.view === 'played' ? 'on' : '', onclick: () => { this.view = 'played'; this.render(); } }, 'Mossa giocata'),
+        h('button', { class: this.view === 'best' ? 'on' : '', onclick: () => { this.view = 'best'; this.render(); } }, '★ Mossa migliore'),
+      ));
+      if (this.view === 'best') children.push(h('div', { class: 'line' }, '🟩 freccia verde: la mossa migliore · 🟥 freccia rossa: quella giocata'));
+    }
+    el.replaceChildren(...children);
   }
 
   #renderGraph() {
@@ -288,40 +520,51 @@ export class AnalysisView {
       if (!this.evals[i]) break;
       pts.push([i, 100 - winPct(value(this.evals[i]))]);
     }
-    let html = `<line x1="0" y1="50" x2="${W}" y2="50" stroke="#888" stroke-width="1" vector-effect="non-scaling-stroke" stroke-dasharray="3 3"/>`;
+    let html = '';
     if (pts.length > 1) {
       const line = pts.map(([x, y]) => `${x},${y.toFixed(2)}`).join(' ');
-      html += `<polygon points="0,100 ${line} ${pts.at(-1)[0]},100" fill="#f2f2f2"/>`;
-      html += `<polyline points="${line}" fill="none" stroke="#9a9a9a" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
+      html += `<polygon points="0,100 ${line} ${pts.at(-1)[0]},100" fill="#f4f4f4"/>`;
     }
-    const colors = { inaccuracy: '#d9a520', mistake: '#e07b20', blunder: '#d03a2e' };
+    html += `<line x1="0" y1="50" x2="${W}" y2="50" stroke="#8a8a8a" stroke-width="1" vector-effect="non-scaling-stroke" stroke-dasharray="4 4"/>`;
+    const colors = { inaccuracy: '#e5b62a', mistake: '#e5832a', blunder: '#d23b30' };
     this.result.perMove.forEach((r, i) => {
       if (r && colors[r.kind] && pts[i + 1]) {
-        html += `<line x1="${i + 1}" y1="0" x2="${i + 1}" y2="100" stroke="${colors[r.kind]}" stroke-width="2" opacity=".75" vector-effect="non-scaling-stroke"/>`;
+        html += `<line x1="${i + 1}" y1="0" x2="${i + 1}" y2="100" stroke="${colors[r.kind]}" stroke-width="2.5" opacity=".85" vector-effect="non-scaling-stroke"/>`;
       }
     });
-    html += `<line x1="${this.ply}" y1="0" x2="${this.ply}" y2="100" stroke="#3a78c8" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+    html += `<line x1="${this.ply}" y1="0" x2="${this.ply}" y2="100" stroke="#3a8ee6" stroke-width="2.5" vector-effect="non-scaling-stroke"/>`;
     svg.innerHTML = html;
+  }
+
+  #graphTip(ply, e) {
+    const tip = $('#graph-tip');
+    const ev = this.evals[ply];
+    if (!ev) { tip.hidden = true; return; }
+    const r = $('#an-graph').getBoundingClientRect();
+    const box = tip.parentElement.getBoundingClientRect();
+    const label = ply === 0 ? 'Inizio' : moveLabel(this.game.moves[ply - 1]);
+    tip.textContent = `${label} · ${evalText(ev)}`;
+    tip.style.left = `${Math.max(40, Math.min(box.width - 40, e.clientX - r.left))}px`;
+    tip.hidden = false;
   }
 
   #renderMoves() {
     const list = $('#an-moves');
     const { moves } = this.game;
     const frag = document.createDocumentFragment();
-    const firstBlack = moves[0]?.color === 'b';
     let num = moves[0] ? Number(moves[0].before.split(' ')[5]) : 1;
     let i = 0;
     const cell = (idx) => {
-      const m = moves[idx];
       const r = this.result.perMove[idx];
-      const lab = r ? LABELS[r.kind] : null;
-      const tag = lab && r.kind !== 'best' && lab.tag ? h('span', { class: 'tag ' + lab.cls }, lab.tag) : '';
+      const showBadge = r && r.kind !== 'excellent' && r.kind !== 'good';
       return h('li', {
-        class: 'mv ' + (lab && r.kind !== 'best' ? lab.cls : '') + (this.ply === idx + 1 ? ' current' : ''),
+        class: 'mv' + (this.ply === idx + 1 ? ' current' : ''),
         onclick: () => this.go(idx + 1),
-      }, fig(m.san), tag);
+        title: r ? KINDS[r.kind].label : '',
+      }, h('span', { class: r && BAD.has(r.kind) ? 't-' + r.kind : '' }, fig(moves[idx].san)),
+      showBadge ? h('span', { class: `kb ${r.kind}` }, KINDS[r.kind].sym) : '');
     };
-    if (firstBlack) {
+    if (moves[0]?.color === 'b') {
       frag.append(h('li', { class: 'num' }, `${num}.`), h('li', { class: 'mv' }, '…'), cell(0));
       i = 1; num++;
     }
@@ -329,64 +572,67 @@ export class AnalysisView {
       frag.append(h('li', { class: 'num' }, `${num}.`), cell(i), moves[i + 1] ? cell(i + 1) : h('li', { class: 'mv' }));
     }
     list.replaceChildren(frag);
-    list.querySelector('.current')?.scrollIntoView({ block: 'nearest' });
+    const cur = list.querySelector('.current');
+    if (cur) list.scrollTop = cur.offsetTop - list.clientHeight / 2;
   }
 
-  #renderComment(names) {
-    const el = $('#an-comment');
-    const p = this.ply;
-    const { moves, fens } = this.game;
-    if (p === 0) {
-      const ev = this.evals[0];
-      el.replaceChildren(
-        h('div', { class: 'head' }, 'Posizione iniziale'),
-        h('div', {}, 'Usa le frecce ◀ ▶ (o i tasti ← →) per scorrere le mosse, oppure clicca su una mossa o sul grafico.'),
-        ev?.best ? h('div', { class: 'line' }, 'Valutazione: ' + evalText(ev)) : '',
+  #renderSummary() {
+    const el = $('#an-summary');
+    const st = this.result.stats;
+    if (!st || st.w.accuracy == null) {
+      el.replaceChildren(h('p', { class: 'muted' }, 'Il resoconto comparirà qui mentre Stockfish analizza la partita.'));
+      return;
+    }
+    const accCard = (c) => h('div', { class: 'acc-card' },
+      h('div', { class: 'who' }, h('div', { class: 'avatar ' + c }, initial(this.names[c])), this.names[c]),
+      h('div', { class: 'big-num' }, `${Math.round(st[c].accuracy)}%`),
+      h('div', { class: 'lbl' }, 'precisione'),
+      h('div', { class: 'verdict' }, verdict(st[c].accuracy)),
+    );
+    const rows = KIND_ORDER.map((k) => h('tr', {},
+      h('td', { class: 'n' + (st.w[k] ? '' : ' zero') }, String(st.w[k])),
+      h('td', { class: 'lab' }, h('span', { class: `kb ${k}` }, KINDS[k].sym), h('span', { class: BAD.has(k) ? 't-' + k : '' }, KINDS[k].label)),
+      h('td', { class: 'n' + (st.b[k] ? '' : ' zero') }, String(st.b[k])),
+    ));
+    const table = h('table', { class: 'ktable' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Bianco'), h('th', {}, ''), h('th', {}, 'Nero'))),
+      h('tbody', {}, rows),
+    );
+    el.replaceChildren(h('div', { class: 'acc-cards' }, accCard('w'), accCard('b')), table);
+  }
+
+  #renderKeyMoments() {
+    const el = $('#an-key');
+    const items = [];
+    this.result.perMove.forEach((r, i) => {
+      if (r && (r.kind === 'mistake' || r.kind === 'blunder')) items.push(i);
+    });
+    if (items.length < 3) {
+      this.result.perMove.forEach((r, i) => { if (r && r.kind === 'inaccuracy') items.push(i); });
+      items.sort((a, b) => a - b);
+    }
+    if (!items.length) {
+      const done = this.evals.length === this.game.fens.length;
+      el.replaceChildren(h('li', { class: 'empty' }, done ? 'Nessun errore importante: complimenti a entrambi! 👏' : 'In attesa dell\'analisi…'));
+      return;
+    }
+    el.replaceChildren(...items.slice(0, 12).map((i) => {
+      const ex = this.explain(i);
+      const m = this.game.moves[i];
+      return h('li', { onclick: () => this.go(i + 1, { tab: 'move' }) },
+        h('span', { class: `kb lg ${ex.r.kind}` }, KINDS[ex.r.kind].sym),
+        h('div', {},
+          h('div', { class: 'km-title' }, `${moveLabel(m)} — ${this.names[m.color]}`),
+          h('div', { class: 'km-text' }, `${KINDS[ex.r.kind].label}: ${ex.short}`),
+        ),
       );
-      return;
-    }
-    const m = moves[p - 1];
-    const r = this.result.perMove[p - 1];
-    const before = this.evals[p - 1];
-    const after = this.evals[p];
-    const moveNo = `${m.before.split(' ')[5]}${m.color === 'w' ? '.' : '…'} ${fig(m.san)}`;
-    if (!r) {
-      el.replaceChildren(h('div', { class: 'head' }, moveNo), h('div', { class: 'line' }, 'Analisi in corso…'));
-      return;
-    }
-    const lab = LABELS[r.kind];
-    const parts = [h('div', { class: 'head ' + lab.cls }, `${moveNo} — ${lab.text}${lab.tag && r.kind !== 'best' ? ' ' + lab.tag : ''}`)];
-    const who = names[m.color];
+    }));
+  }
 
-    let bestSan = null;
-    let bestLine = [];
-    if (before.best) {
-      bestLine = pvToSan(fens[p - 1], before.pv?.length ? before.pv : [before.best]);
-      bestSan = bestLine[0]?.san;
-    }
-
-    const sentences = [];
-    if (r.kind === 'best') sentences.push(`${who} ha giocato la mossa scelta anche dal motore.`);
-    else if (bestSan) {
-      if (r.kind === 'good') sentences.push(`Il motore preferiva ${fig(bestSan)}, ma la differenza è piccola.`);
-      else sentences.push(`Era meglio ${fig(bestSan)}.`);
-    }
-    const mover = m.color === 'w' ? 1 : -1;
-    if (before.mate != null && Math.sign(before.mate) === mover && before.mate !== 0 && !(after.mate != null && Math.sign(after.mate || after.mateSign) === mover)) {
-      sentences.push(`C'era uno scacco matto in ${Math.abs(before.mate)}!`);
-    }
-    if (after.mate != null && after.mate !== 0 && Math.sign(after.mate) === -mover) {
-      sentences.push(`Ora l'avversario ha matto in ${Math.abs(after.mate)}.`);
-    }
-    if (after.mate === 0) sentences.push('Scacco matto!');
-    parts.push(h('div', {}, sentences.join(' ')));
-    parts.push(h('div', { class: 'line' }, `Valutazione: ${evalText(before)} → ${evalText(after)} (precisione della mossa ${Math.round(r.acc)}%)`));
-    if (bestLine.length && r.kind !== 'best') parts.push(h('div', { class: 'line' }, 'Linea migliore: ' + formatLine(bestLine)));
-    if (bestSan && r.kind !== 'best') {
-      parts.push(h('button', { onclick: () => { this.showAlt = !this.showAlt; this.render(); } },
-        this.showAlt ? 'Torna alla partita' : 'Vedi la mossa migliore sulla scacchiera'));
-      if (this.showAlt) parts.push(h('div', { class: 'line' }, 'Freccia verde: mossa migliore · Freccia rossa: mossa giocata'));
-    }
-    el.replaceChildren(...parts);
+  #renderLegend() {
+    $('#legend').replaceChildren(...KIND_ORDER.map((k) => h('li', {},
+      h('span', { class: `kb lg ${k}` }, KINDS[k].sym),
+      h('div', {}, h('b', {}, KINDS[k].label), h('span', { class: 'd' }, KINDS[k].desc)),
+    )));
   }
 }

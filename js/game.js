@@ -3,7 +3,10 @@ import { Chess } from '../vendor/chess.js';
 import { Board } from './board.js';
 import { Link } from './net.js';
 import { store, saveGame, playerName, clientToken } from './storage.js';
-import { $, h, fig, randomId, colorName, other, formatClock, resultText, resultTag, copyText } from './util.js';
+import {
+  $, h, fig, randomId, colorName, other, formatClock, resultText, resultTag, copyText,
+  capturedInfo, renderCaptured, initial, playSound,
+} from './util.js';
 
 export function parseTime(v) {
   if (!v) return null;
@@ -94,6 +97,10 @@ export class Game {
   #bindUi() {
     const on = (sel, fn) => $(sel).addEventListener('click', fn, { signal: this.ac.signal });
     on('#btn-copy', (e) => copyText($('#invite-link').value, e.currentTarget));
+    $('#btn-share').hidden = !navigator.share;
+    on('#btn-share', () => {
+      navigator.share?.({ title: 'Scacchi tra amici', text: 'Giochiamo a scacchi? Apri il link:', url: $('#invite-link').value }).catch(() => {});
+    });
     on('#btn-flip', () => { this.flipped = !this.flipped; this.render(); });
     on('#btn-resign', () => this.resign());
     on('#btn-draw', () => this.offerDraw());
@@ -143,13 +150,16 @@ export class Game {
   #renderPlayers(orientation) {
     const s = this.state;
     const sides = { bottom: orientation, top: other(orientation) };
+    const info = capturedInfo(this.chess);
     for (const [pos, color] of Object.entries(sides)) {
       const el = $(`#p-${pos}`);
-      let name = s.names[color] || colorName(color);
-      if (this.myColor === color) name += ' (tu)';
-      el.querySelector('.dot').className = 'dot ' + color;
-      el.querySelector('.pname').textContent = name;
-      el.classList.toggle('active', !s.result && this.chess.turn() === color && s.moves.length < 9999);
+      const name = s.names[color] || colorName(color);
+      const av = el.querySelector('.avatar');
+      av.className = 'avatar ' + color;
+      av.textContent = initial(name);
+      el.querySelector('.pname').replaceChildren(name, this.myColor === color ? h('span', { class: 'you' }, ' (tu)') : '');
+      renderCaptured(el.querySelector('.captured'), color, info);
+      el.classList.toggle('active', !s.result && this.chess.turn() === color);
     }
     this.#renderClocks(orientation);
   }
@@ -173,6 +183,7 @@ export class Game {
       frag.append(h('li', { class: 'mv' + (i === moves.length - 1 ? ' current' : '') }, fig(moves[i])));
       frag.append(h('li', { class: 'mv' + (i + 1 === moves.length - 1 ? ' current' : '') }, moves[i + 1] ? fig(moves[i + 1]) : ''));
     }
+    if (!moves.length) frag.append(h('li', { class: 'empty-note' }, 'Le mosse compariranno qui.'));
     list.replaceChildren(frag);
     list.scrollTop = list.scrollHeight;
   }
@@ -203,9 +214,24 @@ export class Game {
       const turn = this.chess.turn();
       if (this.role === 'local') main = `Muove il ${colorName(turn)}`;
       else if (!this.connected) main = this.everConnected ? 'In pausa' : 'Partita non ancora iniziata';
-      else main = turn === this.myColor ? 'Tocca a te' : `Tocca a ${s.names[turn] || "all'avversario"}`;
+      else if (turn === this.myColor) main = 'Tocca a te';
+      else main = s.names[turn] ? `Tocca a ${s.names[turn]}` : "Tocca all'avversario";
       if (this.chess.inCheck()) main += ' — scacco!';
       if (s.drawOffer && s.drawOffer === this.myColor) sub = sub || 'Hai offerto la patta.';
+    }
+    el.classList.toggle('over', !!s?.result);
+    if (s?.result) {
+      const w = s.result.winner;
+      let icon = '🤝';
+      let head = 'Patta';
+      if (w) {
+        if (this.role === 'local') { icon = '🏆'; head = `Vince il ${colorName(w)}`; }
+        else if (w === this.myColor) { icon = '🏆'; head = 'Hai vinto!'; }
+        else { icon = '😔'; head = 'Hai perso'; }
+      }
+      el.replaceChildren(h('span', { class: 'trophy' }, icon), head, h('span', { class: 'sub' }, resultText(s.result, s.names)),
+        sub ? h('span', { class: 'sub' }, sub) : '');
+      return;
     }
     el.replaceChildren(document.createTextNode(main), sub ? h('span', { class: 'sub' }, sub) : '');
   }
@@ -249,6 +275,10 @@ export class Game {
 
   #afterMove() {
     const c = this.chess;
+    const last = c.history({ verbose: true }).at(-1);
+    if (c.isGameOver()) { /* il suono di fine partita lo fa end() */ }
+    else if (c.inCheck()) playSound('check');
+    else playSound(last?.captured ? 'capture' : 'move');
     if (c.isCheckmate()) this.end({ winner: other(c.turn()), reason: 'scacco matto' });
     else if (c.isStalemate()) this.end({ winner: null, reason: 'stallo' });
     else if (c.isInsufficientMaterial()) this.end({ winner: null, reason: 'materiale insufficiente' });
@@ -263,6 +293,7 @@ export class Game {
     if (!s || s.result) return;
     s.result = result;
     s.drawOffer = null;
+    playSound('end');
     s.rematch = { w: false, b: false };
     if (broadcast) this.#send({ type: 'end', result });
     this.#save();
